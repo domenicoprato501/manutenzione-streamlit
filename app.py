@@ -106,12 +106,17 @@ def verifica_stato_scadenza(data_str):
         return "sconosciuta", f"ℹ️ {data_str}"
 
 # ==========================================
-# 3. FUNZIONI DI ANALISI (NUOVE)
+# 3. FUNZIONI DI ANALISI (NUOVE CON CONTROLLI SICUREZZA)
 # ==========================================
 def calcola_costo_annuale(storico, anno_corrente):
     """Calcola il costo totale delle manutenzioni per anno"""
+    if storico is None:
+        return 0
+        
     costo_totale = 0
     for intervento in storico:
+        if intervento is None:
+            continue
         if intervento.get("data"):
             try:
                 anno = int(intervento["data"].split("/")[2])
@@ -124,7 +129,12 @@ def calcola_costo_annuale(storico, anno_corrente):
 def calcola_costi_per_categoria(storico):
     """Calcola i costi raggruppati per categoria"""
     costi = {}
+    if storico is None:
+        return costi
+        
     for intervento in storico:
+        if intervento is None:
+            continue
         categoria = intervento.get("categoria", "Altro")
         if categoria not in costi:
             costi[categoria] = 0
@@ -135,10 +145,16 @@ def conta_scadenze_attive(dati_veicoli):
     """Conta quanti veicoli hanno scadenze scadute o in scadenza"""
     conteggio = 0
     for doc_id, v in dati_veicoli.items():
-        stato_rev, _ = verifica_stato_scadenza(v.get("scadenza_revisione"))
-        stato_bollo, _ = verifica_stato_scadenza(v.get("scadenza_bollo"))
-        if stato_rev in ["scaduta", "in_scadenza"] or stato_bollo in ["scaduta", "in_scadenza"]:
-            conteggio += 1
+        # Controllo di sicurezza: se v è None, salta
+        if v is None:
+            continue
+        try:
+            stato_rev, _ = verifica_stato_scadenza(v.get("scadenza_revisione"))
+            stato_bollo, _ = verifica_stato_scadenza(v.get("scadenza_bollo"))
+            if stato_rev in ["scaduta", "in_scadenza"] or stato_bollo in ["scaduta", "in_scadenza"]:
+                conteggio += 1
+        except Exception:
+            continue
     return conteggio
 
 # ==========================================
@@ -231,15 +247,22 @@ if not st.session_state.autenticato:
 # 6. DASHBOARD PERSONALIZZATA UTENTE
 # ==========================================
 else:
-    # Cache per velocizzare il caricamento dei veicoli
+    # Cache per velocizzare il caricamento dei veicoli con controlli di sicurezza
     @st.cache_data(ttl=300)
     def get_veicoli_cache(utente):
         query = db.collection("veicoli").where("utente", "==", utente).stream()
         dati = {}
         for doc in query:
-            dict_v = doc.to_dict()
-            targa_key = dict_v.get("targa", doc.id)
-            dati[targa_key] = (doc.id, dict_v)
+            try:
+                dict_v = doc.to_dict()
+                # Se il documento è vuoto o None, salta
+                if dict_v is None:
+                    continue
+                targa_key = dict_v.get("targa", doc.id)
+                dati[targa_key] = (doc.id, dict_v)
+            except Exception as e:
+                st.warning(f"Errore caricamento documento {doc.id}: {e}")
+                continue
         return dati
 
     dati_veicoli = get_veicoli_cache(st.session_state.utente_corrente)
@@ -304,12 +327,17 @@ else:
             anno_corrente = datetime.now().year
             costo_totale = 0
             for doc_id, v in dati_veicoli.items():
+                if v is None:
+                    continue
                 storico = v.get("storico_interventi", [])
                 costo_totale += calcola_costo_annuale(storico, anno_corrente)
             st.metric("Costi Anno Corrente", f"{costo_totale:.2f} €")
         
         with col4:
-            km_totali = sum(v.get('km_attuali', 0) for _, v in dati_veicoli.values())
+            km_totali = 0
+            for doc_id, v in dati_veicoli.items():
+                if v is not None:
+                    km_totali += v.get('km_attuali', 0)
             st.metric("Km Totali Parco", f"{format_km(km_totali)} Km")
         
         st.divider()
@@ -318,7 +346,10 @@ else:
         st.subheader("💰 Costi per Categoria (Anno Corrente)")
         tutti_storici = []
         for doc_id, v in dati_veicoli.items():
-            tutti_storici.extend(v.get("storico_interventi", []))
+            if v is not None:
+                storico = v.get("storico_interventi", [])
+                if storico:
+                    tutti_storici.extend(storico)
             
         costi_cat = calcola_costi_per_categoria(tutti_storici)
         if costi_cat:
@@ -337,7 +368,19 @@ else:
         # Selezione Veicolo
         targhe_disponibili = list(dati_veicoli.keys())
         targa_selezionata = st.sidebar.selectbox("🚘 Seleziona Veicolo", targhe_disponibili)
+        
+        # Controllo sicurezza sulla selezione
+        if targa_selezionata not in dati_veicoli:
+            st.error("Veicolo selezionato non trovato. Ricarica la pagina.")
+            st.stop()
+            
         doc_id_attuale, v = dati_veicoli[targa_selezionata]
+        
+        # Controllo sicurezza sul veicolo
+        if v is None:
+            st.error("Dati del veicolo non disponibili. Ricarica la pagina.")
+            st.stop()
+            
         storico = v.get("storico_interventi", [])
 
         # Sidebar
