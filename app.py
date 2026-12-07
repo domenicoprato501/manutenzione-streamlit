@@ -366,31 +366,36 @@ else:
         st.header("🚘 Gestione Veicoli")
         
         # Selezione Veicolo
-        targhe_disponibili = list(dati_veicoli.keys())
-        targa_selezionata = st.sidebar.selectbox("🚘 Seleziona Veicolo", targhe_disponibili)
+        # Filtra solo targhe valide (non None)
+        targhe_valide = [t for t, v in dati_veicoli.items() if v is not None]
         
-        # Controllo sicurezza sulla selezione
-        if targa_selezionata not in dati_veicoli:
-            st.error("Veicolo selezionato non trovato. Ricarica la pagina.")
+        if not targhe_valide:
+            st.warning("Nessun veicolo valido trovato nel database. Rimuovi le targhe vecchie.")
             st.stop()
-            
+
+        targa_selezionata = st.sidebar.selectbox("🚘 Seleziona Veicolo", targhe_valide)
+        
+        # Controllo sicurezza: ottieni i dati del veicolo selezionato
         doc_id_attuale, v = dati_veicoli[targa_selezionata]
         
-        # Controllo sicurezza sul veicolo
+        # CONTROLLO DI SICUREZZA CRITICO: se v è None, fermati qui
         if v is None:
-            st.error("Dati del veicolo non disponibili. Ricarica la pagina.")
+            st.error(f"Errore critico: i dati per il veicolo {targa_selezionata} non sono disponibili. Questo può accadere se il documento è stato eliminato o è corrotto. Ricarica la pagina o elimina il documento da Firebase Console.")
             st.stop()
             
+        # Ora che sappiamo che v non è None, possiamo accedere ai suoi campi in sicurezza
         storico = v.get("storico_interventi", [])
+        modello = v.get("modello", "N/D")
+        km_attuali = v.get("km_attuali", 0)
 
         # Sidebar
         with st.sidebar:
             st.divider()
             st.header(f"📌 {targa_selezionata}")
-            st.caption(f"Modello: {v.get('modello', 'N/D')}")
+            st.caption(f"Modello: {modello}")
             
-            nuovi_km = st.number_input("Aggiorna Km Attuali", min_value=0, value=int(v.get("km_attuali", 0)), step=100)
-            if nuovi_km != v.get("km_attuali"):
+            nuovi_km = st.number_input("Aggiorna Km Attuali", min_value=0, value=int(km_attuali), step=100)
+            if nuovi_km != km_attuali:
                 if st.button("💾 Aggiorna Km"):
                     db.collection("veicoli").document(doc_id_attuale).update({"km_attuali": nuovi_km})
                     st.success("Km aggiornati!")
@@ -439,7 +444,6 @@ else:
         stato_rev, msg_rev = verifica_stato_scadenza(v.get("scadenza_revisione"))
         stato_bollo, msg_bollo = verifica_stato_scadenza(v.get("scadenza_bollo"))
         
-        km_attuali = v.get("km_attuali", 0)
         km_ultimo_tagl = v.get("km_ultimo_tagliando", 0)
         km_da_tagliando = km_attuali - km_ultimo_tagl
         
