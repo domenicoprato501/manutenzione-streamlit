@@ -106,13 +106,11 @@ def verifica_stato_scadenza(data_str):
         return "sconosciuta", f"ℹ️ {data_str}"
 
 # ==========================================
-# 3. FUNZIONI DI ANALISI (NUOVE CON CONTROLLI SICUREZZA)
+# 3. FUNZIONI DI ANALISI
 # ==========================================
 def calcola_costo_annuale(storico, anno_corrente):
-    """Calcola il costo totale delle manutenzioni per anno"""
     if storico is None:
         return 0
-        
     costo_totale = 0
     for intervento in storico:
         if intervento is None:
@@ -127,11 +125,9 @@ def calcola_costo_annuale(storico, anno_corrente):
     return costo_totale
 
 def calcola_costi_per_categoria(storico):
-    """Calcola i costi raggruppati per categoria"""
     costi = {}
     if storico is None:
         return costi
-        
     for intervento in storico:
         if intervento is None:
             continue
@@ -142,10 +138,8 @@ def calcola_costi_per_categoria(storico):
     return costi
 
 def conta_scadenze_attive(dati_veicoli):
-    """Conta quanti veicoli hanno scadenze scadute o in scadenza"""
     conteggio = 0
     for doc_id, v in dati_veicoli.items():
-        # Controllo di sicurezza: se v è None, salta
         if v is None:
             continue
         try:
@@ -167,7 +161,6 @@ if "utente_corrente" not in st.session_state:
 if "username_corrente" not in st.session_state:
     st.session_state.username_corrente = None
 
-# Stato Sessione per Gestione Ricambi Multipli Dinamici
 if "lista_ricambi_tmp" not in st.session_state:
     st.session_state.lista_ricambi_tmp = [
         {"codice": "", "descrizione": "", "prezzo": 0.0}
@@ -247,7 +240,6 @@ if not st.session_state.autenticato:
 # 6. DASHBOARD PERSONALIZZATA UTENTE
 # ==========================================
 else:
-    # Cache per velocizzare il caricamento dei veicoli con controlli di sicurezza
     @st.cache_data(ttl=300)
     def get_veicoli_cache(utente):
         query = db.collection("veicoli").where("utente", "==", utente).stream()
@@ -255,7 +247,6 @@ else:
         for doc in query:
             try:
                 dict_v = doc.to_dict()
-                # Se il documento è vuoto o None, salta
                 if dict_v is None:
                     continue
                 targa_key = dict_v.get("targa", doc.id)
@@ -267,7 +258,6 @@ else:
 
     dati_veicoli = get_veicoli_cache(st.session_state.utente_corrente)
 
-    # Header con Logout
     col_t, col_out = st.columns([4, 1])
     with col_t:
         st.title("🚗 Il Mio Parco Auto")
@@ -279,7 +269,6 @@ else:
             st.session_state.username_corrente = None
             st.rerun()
 
-    # Se non ci sono veicoli, mostra solo la form di aggiunta
     if not dati_veicoli:
         st.info("Nessun veicolo associato al tuo account. Aggiungi la tua prima auto.")
         with st.form("form_primo_veicolo"):
@@ -310,9 +299,6 @@ else:
                     st.error("Inserisci la targa del veicolo.")
     
     else:
-        # ==============================
-        # SEZIONE 1: DASHBOARD STATISTICA
-        # ==============================
         st.header("📊 Panoramica Parco Auto")
         
         col1, col2, col3, col4 = st.columns(4)
@@ -342,7 +328,6 @@ else:
         
         st.divider()
         
-        # Grafico Costi per Categoria
         st.subheader("💰 Costi per Categoria (Anno Corrente)")
         tutti_storici = []
         for doc_id, v in dati_veicoli.items():
@@ -360,35 +345,26 @@ else:
             
         st.divider()
 
-        # ==============================
-        # SEZIONE 2: GESTIONE VEICOLI
-        # ==============================
         st.header("🚘 Gestione Veicoli")
         
-        # Selezione Veicolo
-        # Filtra solo targhe valide (non None)
+        # FILTRO: Creiamo una lista solo di veicoli validi
         targhe_valide = [t for t, v in dati_veicoli.items() if v is not None]
         
         if not targhe_valide:
-            st.warning("Nessun veicolo valido trovato nel database. Rimuovi le targhe vecchie.")
+            st.error("Nessun veicolo valido trovato. Controlla il database.")
             st.stop()
 
+        # SELEZIONE: Usiamo solo le targhe valide
         targa_selezionata = st.sidebar.selectbox("🚘 Seleziona Veicolo", targhe_valide)
         
-        # Controllo sicurezza: ottieni i dati del veicolo selezionato
+        # RECUPERO: Ora siamo sicuri che v non sia None
         doc_id_attuale, v = dati_veicoli[targa_selezionata]
         
-        # CONTROLLO DI SICUREZZA CRITICO: se v è None, fermati qui
-        if v is None:
-            st.error(f"Errore critico: i dati per il veicolo {targa_selezionata} non sono disponibili. Questo può accadere se il documento è stato eliminato o è corrotto. Ricarica la pagina o elimina il documento da Firebase Console.")
-            st.stop()
-            
-        # Ora che sappiamo che v non è None, possiamo accedere ai suoi campi in sicurezza
+        # RECUPERO DATI: Fatto SOPO che abbiamo verificato v non è None
         storico = v.get("storico_interventi", [])
         modello = v.get("modello", "N/D")
         km_attuali = v.get("km_attuali", 0)
 
-        # Sidebar
         with st.sidebar:
             st.divider()
             st.header(f"📌 {targa_selezionata}")
@@ -436,9 +412,6 @@ else:
                     use_container_width=True
                 )
 
-        # ==========================================
-        # 7. AVVISI & SCADENZE
-        # ==========================================
         st.subheader("⚠️ Avvisi & Scadenze Veicolo")
         
         stato_rev, msg_rev = verifica_stato_scadenza(v.get("scadenza_revisione"))
@@ -478,9 +451,6 @@ else:
 
         st.divider()
 
-        # ==========================================
-        # 8. REGISTRAZIONE MANUTENZIONI
-        # ==========================================
         st.subheader("🛠️ Registra Intervento Manutenzione")
 
         tab_rapida, tab_completa, tab_scadenze = st.tabs([
@@ -489,7 +459,6 @@ else:
             "📅 Aggiorna Scadenze Legali"
         ])
 
-        # --- TAB 1: MANUTENZIONE RAPIDA ---
         with tab_rapida:
             st.caption("Registrazione rapida di spesa e descrizione senza dettagli aggiuntivi.")
             with st.form("form_rapido"):
@@ -528,7 +497,6 @@ else:
                     else:
                         st.error("Inserisci la descrizione del lavoro.")
 
-        # --- TAB 2: MANUTENZIONE COMPLETA CON RICAMBI MULTIPLI ---
         with tab_completa:
             st.caption("Scheda dettagliata con officina, ricambi multipli (codice/descrizione/prezzo) e azzeramento tagliando.")
             CATEGORIE = [
@@ -626,7 +594,6 @@ else:
                         st.success(f"Intervento completo '{categoria_c}' registrato con successo!")
                         st.rerun()
 
-        # --- TAB 3: AGGIORNA SCADENZE ---
         with tab_scadenze:
             with st.form("form_aggiorna_scadenze"):
                 st.write("Modifica le date di scadenza legali per il veicolo:")
@@ -646,15 +613,11 @@ else:
 
         st.divider()
 
-        # ==========================================
-        # 9. STORICO MANUTENZIONI
-        # ==========================================
         st.subheader("📜 STORICO INTERVENTI & RICAMBI")
 
         if not storico:
             st.info("Nessun intervento registrato per questa auto.")
         else:
-            # Iteriamo direttamente sullo storico mantenendo l'indice originale per eliminazioni/modifiche
             for idx, item in list(enumerate(storico))[::-1]:
                 tipo_int = item.get("tipo", "Rapida")
                 cat = item.get("categoria", item.get("lavoro", "Manutenzione"))
@@ -695,7 +658,6 @@ else:
 
                     st.markdown("---")
                     
-                    # Tasti per Gestione (Modifica ed Elimina)
                     btn_col1, btn_col2 = st.columns([1, 1])
                     
                     if btn_col1.button("🗑️ Elimina Intervento", key=f"btn_del_hist_{idx}"):
@@ -704,7 +666,6 @@ else:
                         st.success("Intervento eliminato con successo!")
                         st.rerun()
 
-                    # Form integrato per la modifica veloce della voce
                     with btn_col2.popover("✏️ Modifica Intervento"):
                         with st.form(key=f"form_edit_{idx}"):
                             mod_data = st.text_input("Data (GG/MM/AAAA)", value=dt, key=f"e_dt_{idx}")
