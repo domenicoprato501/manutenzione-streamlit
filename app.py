@@ -6,8 +6,10 @@ from datetime import datetime
 import firebase_admin
 from firebase_admin import credentials, firestore, auth as admin_auth
 
-# Configurazione della Pagina
-st.set_page_config(page_title="Gestione Parco Auto", layout="wide", page_icon="🚗")
+# ==========================================
+# 0. CONFIGURAZIONE PAGINA
+# ==========================================
+st.set_page_config(page_title="Gestione Parco Auto Pro", layout="wide", page_icon="🚗")
 
 # ==========================================
 # 1. INIZIALIZZAZIONE FIREBASE ADMIN & AUTH
@@ -103,7 +105,45 @@ def verifica_stato_scadenza(data_str):
     except Exception:
         return "sconosciuta", f"ℹ️ {data_str}"
 
-# Stato Sessione Generale
+# ==========================================
+# 3. FUNZIONI DI ANALISI (NUOVE)
+# ==========================================
+def calcola_costo_annuale(storico, anno_corrente):
+    """Calcola il costo totale delle manutenzioni per anno"""
+    costo_totale = 0
+    for intervento in storico:
+        if intervento.get("data"):
+            try:
+                anno = int(intervento["data"].split("/")[2])
+                if anno == anno_corrente:
+                    costo_totale += intervento.get("costo", 0)
+            except:
+                pass
+    return costo_totale
+
+def calcola_costi_per_categoria(storico):
+    """Calcola i costi raggruppati per categoria"""
+    costi = {}
+    for intervento in storico:
+        categoria = intervento.get("categoria", "Altro")
+        if categoria not in costi:
+            costi[categoria] = 0
+        costi[categoria] += intervento.get("costo", 0)
+    return costi
+
+def conta_scadenze_attive(dati_veicoli):
+    """Conta quanti veicoli hanno scadenze scadute o in scadenza"""
+    conteggio = 0
+    for doc_id, v in dati_veicoli.items():
+        stato_rev, _ = verifica_stato_scadenza(v.get("scadenza_revisione"))
+        stato_bollo, _ = verifica_stato_scadenza(v.get("scadenza_bollo"))
+        if stato_rev in ["scaduta", "in_scadenza"] or stato_bollo in ["scaduta", "in_scadenza"]:
+            conteggio += 1
+    return conteggio
+
+# ==========================================
+# 4. STATO SESSIONE GENERALE
+# ==========================================
 if "autenticato" not in st.session_state:
     st.session_state.autenticato = False
 if "utente_corrente" not in st.session_state:
@@ -125,7 +165,7 @@ def rimuovi_riga_ricambio(index):
         st.session_state.lista_ricambi_tmp.pop(index)
 
 # ==========================================
-# 3. ACCESSO / REGISTRAZIONE UTENTI
+# 5. ACCESSO / REGISTRAZIONE UTENTI
 # ==========================================
 if not st.session_state.autenticato:
     st.title("🚗 Gestione Parco Auto Personale")
@@ -188,11 +228,23 @@ if not st.session_state.autenticato:
                     st.error(f"Errore durante la registrazione: {e}")
 
 # ==========================================
-# 4. DASHBOARD PERSONALIZZATA UTENTE
+# 6. DASHBOARD PERSONALIZZATA UTENTE
 # ==========================================
 else:
-    veicoli_ref = db.collection("veicoli")
-    
+    # Cache per velocizzare il caricamento dei veicoli
+    @st.cache_data(ttl=300)
+    def get_veicoli_cache(utente):
+        query = db.collection("veicoli").where("utente", "==", utente).stream()
+        dati = {}
+        for doc in query:
+            dict_v = doc.to_dict()
+            targa_key = dict_v.get("targa", doc.id)
+            dati[targa_key] = (doc.id, dict_v)
+        return dati
+
+    dati_veicoli = get_veicoli_cache(st.session_state.utente_corrente)
+
+    # Header con Logout
     col_t, col_out = st.columns([4, 1])
     with col_t:
         st.title("🚗 Il Mio Parco Auto")
@@ -204,14 +256,7 @@ else:
             st.session_state.username_corrente = None
             st.rerun()
 
-    # Filtro isolamento utenti
-    query_veicoli = veicoli_ref.where("utente", "==", st.session_state.utente_corrente).stream()
-    dati_veicoli = {}
-    for doc in query_veicoli:
-        dict_v = doc.to_dict()
-        targa_key = dict_v.get("targa", doc.id)
-        dati_veicoli[targa_key] = (doc.id, dict_v)
-
+    # Se non ci sono veicoli, mostra solo la form di aggiunta
     if not dati_veicoli:
         st.info("Nessun veicolo associato al tuo account. Aggiungi la tua prima auto.")
         with st.form("form_primo_veicolo"):
@@ -225,7 +270,7 @@ else:
             if st.form_submit_button("💾 Salva Veicolo"):
                 if targa_new:
                     doc_id = f"{st.session_state.username_corrente}_{targa_new}"
-                    veicoli_ref.document(doc_id).set({
+                    db.collection("veicoli").document(doc_id).set({
                         "utente": st.session_state.utente_corrente,
                         "username": st.session_state.username_corrente,
                         "targa": targa_new,
@@ -240,7 +285,55 @@ else:
                     st.rerun()
                 else:
                     st.error("Inserisci la targa del veicolo.")
+    
     else:
+        # ==============================
+        # SEZIONE 1: DASHBOARD STATISTICA
+        # ==============================
+        st.header("📊 Panoramica Parco Auto")
+        
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            st.metric("Veicoli Totali", len(dati_veicoli))
+        
+        with col2:
+            st.metric("Scadenze da Gestire", conta_scadenze_attive(dati_veicoli))
+        
+        with col3:
+            anno_corrente = datetime.now().year
+            costo_totale = 0
+            for doc_id, v in dati_veicoli.items():
+                storico = v.get("storico_interventi", [])
+                costo_totale += calcola_costo_annuale(storico, anno_corrente)
+            st.metric("Costi Anno Corrente", f"{costo_totale:.2f} €")
+        
+        with col4:
+            km_totali = sum(v.get('km_attuali', 0) for _, v in dati_veicoli.values())
+            st.metric("Km Totali Parco", f"{format_km(km_totali)} Km")
+        
+        st.divider()
+        
+        # Grafico Costi per Categoria
+        st.subheader("💰 Costi per Categoria (Anno Corrente)")
+        tutti_storici = []
+        for doc_id, v in dati_veicoli.items():
+            tutti_storici.extend(v.get("storico_interventi", []))
+            
+        costi_cat = calcola_costi_per_categoria(tutti_storici)
+        if costi_cat:
+            df_costi = pd.DataFrame(list(costi_cat.items()), columns=["Categoria", "Costo"])
+            st.bar_chart(df_costi.set_index("Categoria"))
+        else:
+            st.info("Nessun dato sui costi disponibile.")
+            
+        st.divider()
+
+        # ==============================
+        # SEZIONE 2: GESTIONE VEICOLI
+        # ==============================
+        st.header("🚘 Gestione Veicoli")
+        
         # Selezione Veicolo
         targhe_disponibili = list(dati_veicoli.keys())
         targa_selezionata = st.sidebar.selectbox("🚘 Seleziona Veicolo", targhe_disponibili)
@@ -256,7 +349,7 @@ else:
             nuovi_km = st.number_input("Aggiorna Km Attuali", min_value=0, value=int(v.get("km_attuali", 0)), step=100)
             if nuovi_km != v.get("km_attuali"):
                 if st.button("💾 Aggiorna Km"):
-                    veicoli_ref.document(doc_id_attuale).update({"km_attuali": nuovi_km})
+                    db.collection("veicoli").document(doc_id_attuale).update({"km_attuali": nuovi_km})
                     st.success("Km aggiornati!")
                     st.rerun()
 
@@ -270,7 +363,7 @@ else:
                     if st.form_submit_button("Aggiungi"):
                         if t_new:
                             id_new = f"{st.session_state.username_corrente}_{t_new}"
-                            veicoli_ref.document(id_new).set({
+                            db.collection("veicoli").document(id_new).set({
                                 "utente": st.session_state.utente_corrente,
                                 "username": st.session_state.username_corrente,
                                 "targa": t_new,
@@ -296,7 +389,7 @@ else:
                 )
 
         # ==========================================
-        # 5. AVVISI & SCADENZE
+        # 7. AVVISI & SCADENZE
         # ==========================================
         st.subheader("⚠️ Avvisi & Scadenze Veicolo")
         
@@ -339,7 +432,7 @@ else:
         st.divider()
 
         # ==========================================
-        # 6. REGISTRAZIONE MANUTENZIONI CON RICAMBI
+        # 8. REGISTRAZIONE MANUTENZIONI
         # ==========================================
         st.subheader("🛠️ Registra Intervento Manutenzione")
 
@@ -379,7 +472,7 @@ else:
                             "note": ""
                         }
                         storico.append(nuovo_i)
-                        veicoli_ref.document(doc_id_attuale).update({
+                        db.collection("veicoli").document(doc_id_attuale).update({
                             "storico_interventi": storico,
                             "km_attuali": max(km_r, km_attuali)
                         })
@@ -388,7 +481,7 @@ else:
                     else:
                         st.error("Inserisci la descrizione del lavoro.")
 
-        # --- TAB 2: MANUTENZIONE COMPLETA CON RICAMBI MULTIPLI (+) ---
+        # --- TAB 2: MANUTENZIONE COMPLETA CON RICAMBI MULTIPLI ---
         with tab_completa:
             st.caption("Scheda dettagliata con officina, ricambi multipli (codice/descrizione/prezzo) e azzeramento tagliando.")
             CATEGORIE = [
@@ -481,7 +574,7 @@ else:
                         if is_tagliando:
                             upd["km_ultimo_tagliando"] = km_c
                             
-                        veicoli_ref.document(doc_id_attuale).update(upd)
+                        db.collection("veicoli").document(doc_id_attuale).update(upd)
                         st.session_state.lista_ricambi_tmp = [{"codice": "", "descrizione": "", "prezzo": 0.0}]
                         st.success(f"Intervento completo '{categoria_c}' registrato con successo!")
                         st.rerun()
@@ -497,7 +590,7 @@ else:
                     nuovo_bollo = st.text_input("Nuova Scadenza Bollo (MM/AAAA)", value=v.get("scadenza_bollo", ""))
                 
                 if st.form_submit_button("💾 Salva Nuove Scadenze"):
-                    veicoli_ref.document(doc_id_attuale).update({
+                    db.collection("veicoli").document(doc_id_attuale).update({
                         "scadenza_revisione": nuova_rev,
                         "scadenza_bollo": nuovo_bollo
                     })
@@ -507,7 +600,7 @@ else:
         st.divider()
 
         # ==========================================
-        # 7. STORICO MANUTENZIONI (MODIFICA ED ELIMINAZIONE)
+        # 9. STORICO MANUTENZIONI
         # ==========================================
         st.subheader("📜 STORICO INTERVENTI & RICAMBI")
 
@@ -560,7 +653,7 @@ else:
                     
                     if btn_col1.button("🗑️ Elimina Intervento", key=f"btn_del_hist_{idx}"):
                         storico.pop(idx)
-                        veicoli_ref.document(doc_id_attuale).update({"storico_interventi": storico})
+                        db.collection("veicoli").document(doc_id_attuale).update({"storico_interventi": storico})
                         st.success("Intervento eliminato con successo!")
                         st.rerun()
 
@@ -583,6 +676,6 @@ else:
                                 storico[idx]["officina"] = mod_officina
                                 storico[idx]["note"] = mod_note
                                 
-                                veicoli_ref.document(doc_id_attuale).update({"storico_interventi": storico})
+                                db.collection("veicoli").document(doc_id_attuale).update({"storico_interventi": storico})
                                 st.success("Intervento aggiornato!")
                                 st.rerun()
