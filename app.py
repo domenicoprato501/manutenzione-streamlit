@@ -120,16 +120,19 @@ def valida_scadenza_mm_aaaa(data_str):
         return False, "Mese e anno devono essere numeri (es. 10/2026)."
 
 
-def valida_scadenza_gg_mm_aaaa(data_str):
+def parse_data_rca(data_str):
     if not data_str:
-        return True, ""
+        return None
     try:
-        dt = datetime.strptime(data_str.strip(), "%d/%m/%Y").date()
-        if not (1900 <= dt.year <= 2100):
-            return False, "Anno non valido (1900-2100)."
-        return True, dt.strftime("%d/%m/%Y")
+        return datetime.strptime(str(data_str).strip(), "%d/%m/%Y").date()
     except ValueError:
-        return False, "Usa il formato GG/MM/AAAA (es. 25/06/2027)."
+        return None
+
+
+def formatta_data_rca(attiva, data_val):
+    if not attiva or data_val is None:
+        return ""
+    return data_val.strftime("%d/%m/%Y")
 
 
 def verifica_stato_scadenza(data_str):
@@ -158,18 +161,17 @@ def verifica_stato_scadenza(data_str):
 def verifica_stato_scadenza_giorno(data_str, giorni_avviso=30):
     if not data_str:
         return "non_impostata", "⚪ Non Impostata"
-    try:
-        scadenza = datetime.strptime(data_str.strip(), "%d/%m/%Y").date()
-        oggi = date.today()
-        giorni_residui = (scadenza - oggi).days
-        if giorni_residui < 0:
-            return "scaduta", f"🚨 SCADUTA ({data_str})"
-        elif giorni_residui <= giorni_avviso:
-            return "in_scadenza", f"⚠️ TRA {giorni_residui} GG ({data_str})"
-        else:
-            return "valida", f"✅ REGOLARE ({data_str})"
-    except ValueError:
+    scadenza = parse_data_rca(data_str)
+    if scadenza is None:
         return "sconosciuta", f"❓ {data_str}"
+    oggi = date.today()
+    giorni_residui = (scadenza - oggi).days
+    if giorni_residui < 0:
+        return "scaduta", f"🚨 SCADUTA ({data_str})"
+    elif giorni_residui <= giorni_avviso:
+        return "in_scadenza", f"⚠️ TRA {giorni_residui} GG ({data_str})"
+    else:
+        return "valida", f"✅ REGOLARE ({data_str})"
 
 
 # ==========================================
@@ -380,20 +382,24 @@ else:
             km_new = st.number_input("Chilometri Attuali", min_value=0, step=500)
             scad_rev_new = st.text_input("Scadenza Revisione (MM/AAAA)", placeholder="es. 10/2026")
             scad_bollo_new = st.text_input("Scadenza Bollo (MM/AAAA)", placeholder="es. 12/2026")
-            scad_rca_new = st.text_input("Scadenza RCA (GG/MM/AAAA)", placeholder="es. 25/06/2027")
+            rca_attiva_new = st.checkbox("Imposta Scadenza RCA", value=True, key="chk_rca_first")
+            scad_rca_new = st.date_input(
+                "Scadenza RCA",
+                value=date.today(),
+                format="DD/MM/YYYY",
+                key="dt_rca_first",
+            )
 
             if st.form_submit_button("💾 Salva Veicolo"):
                 ok_rev, rev_fmt = valida_scadenza_mm_aaaa(scad_rev_new)
                 ok_bol, bol_fmt = valida_scadenza_mm_aaaa(scad_bollo_new)
-                ok_rca, rca_fmt = valida_scadenza_gg_mm_aaaa(scad_rca_new)
+                rca_fmt = formatta_data_rca(rca_attiva_new, scad_rca_new)
                 if not targa_new:
                     st.error("Inserisci la targa del veicolo.")
                 elif not ok_rev:
                     st.error(f"Revisione: {rev_fmt}")
                 elif not ok_bol:
                     st.error(f"Bollo: {bol_fmt}")
-                elif not ok_rca:
-                    st.error(f"RCA: {rca_fmt}")
                 else:
                     doc_id = f"{st.session_state.username_corrente}_{targa_new}"
                     db.collection("veicoli").document(doc_id).set({
@@ -505,13 +511,12 @@ else:
                     t_new = st.text_input("Targa").upper().strip()
                     m_new = st.text_input("Modello")
                     k_new = st.number_input("Km", min_value=0, step=500)
-                    r_new = st.text_input("Scadenza RCA (GG/MM/AAAA)", placeholder="es. 25/06/2027")
+                    r_attiva_new = st.checkbox("Imposta Scadenza RCA", value=True, key="chk_rca_side")
+                    r_new = st.date_input("Scadenza RCA", value=date.today(), format="DD/MM/YYYY", key="dt_rca_side")
                     if st.form_submit_button("Aggiungi"):
-                        ok_r, r_fmt = valida_scadenza_gg_mm_aaaa(r_new)
+                        rca_fmt = formatta_data_rca(r_attiva_new, r_new)
                         if not t_new:
                             st.error("Inserisci la targa.")
-                        elif not ok_r:
-                            st.error(f"RCA: {r_fmt}")
                         else:
                             id_new = f"{st.session_state.username_corrente}_{t_new}"
                             db.collection("veicoli").document(id_new).set({
@@ -522,7 +527,7 @@ else:
                                 "km_attuali": k_new,
                                 "scadenza_revisione": "",
                                 "scadenza_bollo": "",
-                                "scadenza_rca": r_fmt,
+                                "scadenza_rca": rca_fmt,
                                 "km_ultimo_tagliando": k_new,
                                 "storico_interventi": [],
                             })
@@ -749,7 +754,8 @@ else:
                     st.rerun()
 
         with tab_scadenze:
-            with st.form("form_aggiorna_scadenze"):
+            rca_corrente = parse_data_rca(v.get("scadenza_rca"))
+            with st.form(f"form_aggiorna_scadenze_{doc_id_attuale}"):
                 st.write("Modifica le date di scadenza legali per il veicolo:")
                 c_s1, c_s2, c_s3 = st.columns(3)
                 with c_s1:
@@ -757,18 +763,26 @@ else:
                 with c_s2:
                     nuovo_bollo = st.text_input("Nuova Scadenza Bollo (MM/AAAA)", value=v.get("scadenza_bollo", ""))
                 with c_s3:
-                    nuova_rca = st.text_input("Nuova Scadenza RCA (GG/MM/AAAA)", value=v.get("scadenza_rca", ""))
+                    nuova_rca_attiva = st.checkbox(
+                        "Scadenza RCA impostata",
+                        value=(rca_corrente is not None),
+                        key=f"chk_rca_upd_{doc_id_attuale}",
+                    )
+                    nuova_rca_data = st.date_input(
+                        "Nuova Scadenza RCA",
+                        value=rca_corrente or date.today(),
+                        format="DD/MM/YYYY",
+                        key=f"dt_rca_upd_{doc_id_attuale}",
+                    )
 
                 if st.form_submit_button("💾 Salva Nuove Scadenze"):
                     ok_rev, rev_fmt = valida_scadenza_mm_aaaa(nuova_rev)
                     ok_bol, bol_fmt = valida_scadenza_mm_aaaa(nuovo_bollo)
-                    ok_rca, rca_fmt = valida_scadenza_gg_mm_aaaa(nuova_rca)
+                    rca_fmt = formatta_data_rca(nuova_rca_attiva, nuova_rca_data)
                     if not ok_rev:
                         st.error(f"Revisione: {rev_fmt}")
                     elif not ok_bol:
                         st.error(f"Bollo: {bol_fmt}")
-                    elif not ok_rca:
-                        st.error(f"RCA: {rca_fmt}")
                     else:
                         db.collection("veicoli").document(doc_id_attuale).update({
                             "scadenza_revisione": rev_fmt,
