@@ -3,7 +3,7 @@ import pandas as pd
 import requests
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, date
 import firebase_admin
 from firebase_admin import credentials, firestore, auth as admin_auth
 
@@ -120,6 +120,18 @@ def valida_scadenza_mm_aaaa(data_str):
         return False, "Mese e anno devono essere numeri (es. 10/2026)."
 
 
+def valida_scadenza_gg_mm_aaaa(data_str):
+    if not data_str:
+        return True, ""
+    try:
+        dt = datetime.strptime(data_str.strip(), "%d/%m/%Y").date()
+        if not (1900 <= dt.year <= 2100):
+            return False, "Anno non valido (1900-2100)."
+        return True, dt.strftime("%d/%m/%Y")
+    except ValueError:
+        return False, "Usa il formato GG/MM/AAAA (es. 25/06/2027)."
+
+
 def verifica_stato_scadenza(data_str):
     if not data_str:
         return "non_impostata", "⚪ Non Impostata"
@@ -141,6 +153,23 @@ def verifica_stato_scadenza(data_str):
             return "valida", f"✅ REGOLARE ({data_str})"
     except Exception:
         return "sconosciuta", f"ℹ️ {data_str}"
+
+
+def verifica_stato_scadenza_giorno(data_str, giorni_avviso=30):
+    if not data_str:
+        return "non_impostata", "⚪ Non Impostata"
+    try:
+        scadenza = datetime.strptime(data_str.strip(), "%d/%m/%Y").date()
+        oggi = date.today()
+        giorni_residui = (scadenza - oggi).days
+        if giorni_residui < 0:
+            return "scaduta", f"🚨 SCADUTA ({data_str})"
+        elif giorni_residui <= giorni_avviso:
+            return "in_scadenza", f"⚠️ TRA {giorni_residui} GG ({data_str})"
+        else:
+            return "valida", f"✅ REGOLARE ({data_str})"
+    except ValueError:
+        return "sconosciuta", f"❓ {data_str}"
 
 
 # ==========================================
@@ -195,7 +224,12 @@ def conta_scadenze_attive(dati_veicoli):
         try:
             stato_rev, _ = verifica_stato_scadenza(dict_v.get("scadenza_revisione"))
             stato_bollo, _ = verifica_stato_scadenza(dict_v.get("scadenza_bollo"))
-            if stato_rev in ["scaduta", "in_scadenza"] or stato_bollo in ["scaduta", "in_scadenza"]:
+            stato_rca, _ = verifica_stato_scadenza_giorno(dict_v.get("scadenza_rca"))
+            if (
+                stato_rev in ["scaduta", "in_scadenza"]
+                or stato_bollo in ["scaduta", "in_scadenza"]
+                or stato_rca in ["scaduta", "in_scadenza"]
+            ):
                 conteggio += 1
         except Exception:
             continue
@@ -346,16 +380,20 @@ else:
             km_new = st.number_input("Chilometri Attuali", min_value=0, step=500)
             scad_rev_new = st.text_input("Scadenza Revisione (MM/AAAA)", placeholder="es. 10/2026")
             scad_bollo_new = st.text_input("Scadenza Bollo (MM/AAAA)", placeholder="es. 12/2026")
+            scad_rca_new = st.text_input("Scadenza RCA (GG/MM/AAAA)", placeholder="es. 25/06/2027")
 
             if st.form_submit_button("💾 Salva Veicolo"):
                 ok_rev, rev_fmt = valida_scadenza_mm_aaaa(scad_rev_new)
                 ok_bol, bol_fmt = valida_scadenza_mm_aaaa(scad_bollo_new)
+                ok_rca, rca_fmt = valida_scadenza_gg_mm_aaaa(scad_rca_new)
                 if not targa_new:
                     st.error("Inserisci la targa del veicolo.")
                 elif not ok_rev:
                     st.error(f"Revisione: {rev_fmt}")
                 elif not ok_bol:
                     st.error(f"Bollo: {bol_fmt}")
+                elif not ok_rca:
+                    st.error(f"RCA: {rca_fmt}")
                 else:
                     doc_id = f"{st.session_state.username_corrente}_{targa_new}"
                     db.collection("veicoli").document(doc_id).set({
@@ -366,6 +404,7 @@ else:
                         "km_attuali": km_new,
                         "scadenza_revisione": rev_fmt,
                         "scadenza_bollo": bol_fmt,
+                        "scadenza_rca": rca_fmt,
                         "km_ultimo_tagliando": km_new,
                         "storico_interventi": [],
                     })
@@ -466,8 +505,14 @@ else:
                     t_new = st.text_input("Targa").upper().strip()
                     m_new = st.text_input("Modello")
                     k_new = st.number_input("Km", min_value=0, step=500)
+                    r_new = st.text_input("Scadenza RCA (GG/MM/AAAA)", placeholder="es. 25/06/2027")
                     if st.form_submit_button("Aggiungi"):
-                        if t_new:
+                        ok_r, r_fmt = valida_scadenza_gg_mm_aaaa(r_new)
+                        if not t_new:
+                            st.error("Inserisci la targa.")
+                        elif not ok_r:
+                            st.error(f"RCA: {r_fmt}")
+                        else:
                             id_new = f"{st.session_state.username_corrente}_{t_new}"
                             db.collection("veicoli").document(id_new).set({
                                 "utente": st.session_state.utente_corrente,
@@ -477,6 +522,7 @@ else:
                                 "km_attuali": k_new,
                                 "scadenza_revisione": "",
                                 "scadenza_bollo": "",
+                                "scadenza_rca": r_fmt,
                                 "km_ultimo_tagliando": k_new,
                                 "storico_interventi": [],
                             })
@@ -499,11 +545,12 @@ else:
 
         stato_rev, msg_rev = verifica_stato_scadenza(v.get("scadenza_revisione"))
         stato_bollo, msg_bollo = verifica_stato_scadenza(v.get("scadenza_bollo"))
+        stato_rca, msg_rca = verifica_stato_scadenza_giorno(v.get("scadenza_rca"))
 
         km_ultimo_tagl = v.get("km_ultimo_tagliando", 0)
         km_da_tagliando = km_attuali - km_ultimo_tagl
 
-        c_rev, c_bollo, c_tagl = st.columns(3)
+        c_rev, c_bollo, c_rca, c_tagl = st.columns(4)
 
         with c_rev:
             st.metric("Revisione Ministeriale", v.get("scadenza_revisione") or "N/D")
@@ -522,6 +569,15 @@ else:
                 st.warning(msg_bollo)
             else:
                 st.success(msg_bollo)
+
+        with c_rca:
+            st.metric("Assicurazione RCA", v.get("scadenza_rca") or "N/D")
+            if stato_rca == "scaduta":
+                st.error(msg_rca)
+            elif stato_rca == "in_scadenza":
+                st.warning(msg_rca)
+            else:
+                st.success(msg_rca)
 
         with c_tagl:
             st.metric("Km dall'ultimo Tagliando", f"{format_km(km_da_tagliando)} Km")
@@ -695,23 +751,29 @@ else:
         with tab_scadenze:
             with st.form("form_aggiorna_scadenze"):
                 st.write("Modifica le date di scadenza legali per il veicolo:")
-                c_s1, c_s2 = st.columns(2)
+                c_s1, c_s2, c_s3 = st.columns(3)
                 with c_s1:
                     nuova_rev = st.text_input("Nuova Scadenza Revisione (MM/AAAA)", value=v.get("scadenza_revisione", ""))
                 with c_s2:
                     nuovo_bollo = st.text_input("Nuova Scadenza Bollo (MM/AAAA)", value=v.get("scadenza_bollo", ""))
+                with c_s3:
+                    nuova_rca = st.text_input("Nuova Scadenza RCA (GG/MM/AAAA)", value=v.get("scadenza_rca", ""))
 
                 if st.form_submit_button("💾 Salva Nuove Scadenze"):
                     ok_rev, rev_fmt = valida_scadenza_mm_aaaa(nuova_rev)
                     ok_bol, bol_fmt = valida_scadenza_mm_aaaa(nuovo_bollo)
+                    ok_rca, rca_fmt = valida_scadenza_gg_mm_aaaa(nuova_rca)
                     if not ok_rev:
                         st.error(f"Revisione: {rev_fmt}")
                     elif not ok_bol:
                         st.error(f"Bollo: {bol_fmt}")
+                    elif not ok_rca:
+                        st.error(f"RCA: {rca_fmt}")
                     else:
                         db.collection("veicoli").document(doc_id_attuale).update({
                             "scadenza_revisione": rev_fmt,
                             "scadenza_bollo": bol_fmt,
+                            "scadenza_rca": rca_fmt,
                         })
                         get_veicoli_cache.clear()
                         st.success("Scadenze aggiornate!")
