@@ -18,6 +18,7 @@ SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "password_app_16_caratteri")
 
 FIREBASE_CREDS_JSON = os.environ.get("FIREBASE_CREDENTIALS")  # JSON string oppure percorso file
 GIORNI_AVVISO_RCA = 30
+MESI_AVVISO_LEGALE = 1
 INTERVALLO_GIORNI_NOTIFICA = 7
 
 # ==========================================
@@ -38,9 +39,9 @@ db = firestore.client()
 
 
 # ==========================================
-# CONTROLLO SCADENZE
+# CONTROLLO SCADENZE (1 MESE PRIMA)
 # ==========================================
-def verifica_mese_anno(data_str):
+def verifica_mese_anno(data_str, mesi_avviso=1):
     if not data_str:
         return None
     try:
@@ -51,11 +52,16 @@ def verifica_mese_anno(data_str):
             mese, anno = int(parti[1]), int(parti[2])
         else:
             return None
-        oggi = datetime.now()
-        if anno < oggi.year or (anno == oggi.year and mese < oggi.month):
+
+        oggi = date.today()
+        diff_mesi = (anno - oggi.year) * 12 + (mese - oggi.month)
+
+        if diff_mesi < 0:
             return ("scaduta", f"🚨 SCADUTO ({data_str})")
-        elif anno == oggi.year and mese == oggi.month:
-            return ("in_scadenza", f"⚠️ IN SCADENZA ({data_str})")
+        elif diff_mesi == 0:
+            return ("in_scadenza", f"⚠️ SCADE QUESTO MESE ({data_str})")
+        elif diff_mesi <= mesi_avviso:
+            return ("in_scadenza", f"⚠️ SCADE TRA 1 MESE ({data_str})")
     except Exception:
         return None
     return None
@@ -69,6 +75,8 @@ def verifica_rca_giorno(data_str, giorni_avviso=30):
         giorni_residui = (scadenza - date.today()).days
         if giorni_residui < 0:
             return ("scaduta", f"🚨 SCADUTA ({data_str})")
+        elif giorni_residui == 0:
+            return ("in_scadenza", f"⚠️ SCADE OGGI ({data_str})")
         elif giorni_residui <= giorni_avviso:
             return ("in_scadenza", f"⚠️ TRA {giorni_residui} GG ({data_str})")
     except ValueError:
@@ -104,7 +112,7 @@ def invia_email_avvisi(destinatario, lista_avvisi):
     righe_txt = "\n".join(f"- {testo}" for _, testo in lista_avvisi)
     corpo_txt = (
         f"Ciao,\n\n"
-        f"ecco le scadenze attive o imminenti per i tuoi veicoli:\n\n"
+        f"ecco le scadenze attive o entro 1 mese per i tuoi veicoli:\n\n"
         f"{righe_txt}\n\n"
         f"Accedi all'app Gestione Parco Auto per aggiornare i dati."
     )
@@ -122,7 +130,7 @@ def invia_email_avvisi(destinatario, lista_avvisi):
     <html>
       <body style="font-family: Arial, sans-serif; color: #222; line-height: 1.5;">
         <h2>🚗 Promemoria Scadenze Parco Auto</h2>
-        <p>Ciao, ecco le scadenze da gestire per i tuoi veicoli:</p>
+        <p>Ciao, ecco le scadenze da gestire per i tuoi veicoli (avviso attivo da 1 mese prima):</p>
         {righe_html}
         <p style="margin-top: 20px; font-size: 13px; color: #666;">
           Email inviata automaticamente (massimo 1 volta a settimana per scadenze attive).
@@ -158,11 +166,11 @@ def controlla_e_invia_email():
         modello = v.get("modello", "")
         nome = f"<b>{targa}</b> ({modello})" if modello else f"<b>{targa}</b>"
 
-        rev = verifica_mese_anno(v.get("scadenza_revisione"))
+        rev = verifica_mese_anno(v.get("scadenza_revisione"), MESI_AVVISO_LEGALE)
         if rev:
             avvisi_per_utente[email_utente].append((rev[0], f"{nome} — Revisione: {rev[1]}"))
 
-        bollo = verifica_mese_anno(v.get("scadenza_bollo"))
+        bollo = verifica_mese_anno(v.get("scadenza_bollo"), MESI_AVVISO_LEGALE)
         if bollo:
             avvisi_per_utente[email_utente].append((bollo[0], f"{nome} — Bollo: {bollo[1]}"))
 
