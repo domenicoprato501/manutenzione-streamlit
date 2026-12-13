@@ -65,6 +65,22 @@ def get_veicoli_cache(utente):
     return dati
 
 
+@st.cache_data(ttl=300)
+def get_ultimo_invio_email_cache(email_utente):
+    if not email_utente:
+        return None
+    doc_ref = db.collection("notifiche_stato").document(email_utente.strip().lower()).get()
+    if not doc_ref.exists:
+        return None
+    dati = doc_ref.to_dict() or {}
+    return dati.get("ultimo_invio_gg_mm_aaaa") or dati.get("ultimo_invio_iso")
+
+
+def svuota_cache_utente():
+    get_veicoli_cache.clear()
+    get_ultimo_invio_email_cache.clear()
+
+
 # ==========================================
 # 2. FUNZIONI UTILI & CALCOLO SCADENZE
 # ==========================================
@@ -174,6 +190,56 @@ def verifica_stato_scadenza_giorno(data_str, giorni_avviso=30):
         return "valida", f"✅ REGOLARE ({data_str})"
 
 
+def raccogli_avvisi_parco(dati_veicoli):
+    """Restituisce una lista di avvisi urgenti o in scadenza su tutti i veicoli."""
+    avvisi = []
+    for targa_key, item_v in dati_veicoli.items():
+        if not item_v:
+            continue
+        _, dict_v = item_v
+        if not dict_v:
+            continue
+
+        targa = dict_v.get("targa", targa_key)
+        modello = dict_v.get("modello", "")
+        intestazione = f"**{targa}**" + (f" ({modello})" if modello else "")
+
+        stato_rev, msg_rev = verifica_stato_scadenza(dict_v.get("scadenza_revisione"))
+        if stato_rev in ["scaduta", "in_scadenza"]:
+            avvisi.append((stato_rev, f"{intestazione} — Revisione: {msg_rev}"))
+
+        stato_bollo, msg_bollo = verifica_stato_scadenza(dict_v.get("scadenza_bollo"))
+        if stato_bollo in ["scaduta", "in_scadenza"]:
+            avvisi.append((stato_bollo, f"{intestazione} — Bollo: {msg_bollo}"))
+
+        stato_rca, msg_rca = verifica_stato_scadenza_giorno(dict_v.get("scadenza_rca"))
+        if stato_rca in ["scaduta", "in_scadenza"]:
+            avvisi.append((stato_rca, f"{intestazione} — RCA: {msg_rca}"))
+
+        km_att = int(dict_v.get("km_attuali", 0) or 0)
+        km_tagl = int(dict_v.get("km_ultimo_tagliando", 0) or 0)
+        km_da_tagl = km_att - km_tagl
+        if km_da_tagl >= 15000:
+            avvisi.append(("scaduta", f"{intestazione} — Tagliando consigliato (+{format_km(km_da_tagl)} Km)"))
+        elif km_da_tagl >= 12000:
+            avvisi.append(("in_scadenza", f"{intestazione} — Tagliando vicino ({format_km(km_da_tagl)} Km)"))
+
+    return avvisi
+
+
+@st.dialog("⚠️ Avviso Scadenze & Manutenzione")
+def mostra_dialog_avvisi(avvisi):
+    st.write("Controlla le scadenze attive del tuo parco auto:")
+    for gravita, testo in avvisi:
+        if gravita == "scaduta":
+            st.error(testo)
+        else:
+            st.warning(testo)
+
+    if st.button("Ho capito, chiudi", use_container_width=True):
+        st.rerun()
+
+
 # ==========================================
 # 3. FUNZIONI DI ANALISI
 # ==========================================
@@ -247,6 +313,8 @@ if "utente_corrente" not in st.session_state:
     st.session_state.utente_corrente = None
 if "username_corrente" not in st.session_state:
     st.session_state.username_corrente = None
+if "avviso_scadenze_mostrato" not in st.session_state:
+    st.session_state.avviso_scadenze_mostrato = False
 
 
 def nuova_riga_ricambio():
@@ -321,7 +389,8 @@ if not st.session_state.autenticato:
                         st.session_state.autenticato = True
                         st.session_state.utente_corrente = email_target
                         st.session_state.username_corrente = username_trovato or email_target
-                        get_veicoli_cache.clear()
+                        st.session_state.avviso_scadenze_mostrato = False
+                        svuota_cache_utente()
                         st.success("Accesso eseguito!")
                         st.rerun()
                 except Exception as e:
@@ -360,18 +429,36 @@ if not st.session_state.autenticato:
 # ==========================================
 else:
     dati_veicoli = get_veicoli_cache(st.session_state.utente_corrente)
+    ultima_email = get_ultimo_invio_email_cache(st.session_state.utente_corrente)
 
-    col_t, col_out = st.columns([4, 1])
+    col_t, col_bell, col_out = st.columns([5, 1.3, 1.2])
     with col_t:
         st.title("🚗 Il Mio Parco Auto")
+        if ultima_email:
+            st.caption(f"📧 Ultimo avviso email inviato: **{ultima_email}** (max 1 volta ogni 7 giorni)")
+        else:
+            st.caption("📧 Nessun avviso email inviato finora.")
+    with col_bell:
+        st.write("")
+        avvisi_attivi = raccogli_avvisi_parco(dati_veicoli)
+        if st.button(f"🔔 Avvisi ({len(avvisi_attivi)})", use_container_width=True):
+            if avvisi_attivi:
+                mostra_dialog_avvisi(avvisi_attivi)
+            else:
+                st.toast("Nessuna scadenza urgente o imminente.")
     with col_out:
-        st.write(f"👤 Utente: **{st.session_state.username_corrente}**")
-        if st.button("🚪 Esci"):
+        st.write(f"👤 **{st.session_state.username_corrente}**")
+        if st.button("🚪 Esci", use_container_width=True):
             st.session_state.autenticato = False
             st.session_state.utente_corrente = None
             st.session_state.username_corrente = None
-            get_veicoli_cache.clear()
+            st.session_state.avviso_scadenze_mostrato = False
+            svuota_cache_utente()
             st.rerun()
+
+    if avvisi_attivi and not st.session_state.avviso_scadenze_mostrato:
+        st.session_state.avviso_scadenze_mostrato = True
+        mostra_dialog_avvisi(avvisi_attivi)
 
     if not dati_veicoli:
         st.info("Nessun veicolo associato al tuo account. Aggiungi la tua prima auto.")
@@ -414,7 +501,7 @@ else:
                         "km_ultimo_tagliando": km_new,
                         "storico_interventi": [],
                     })
-                    get_veicoli_cache.clear()
+                    svuota_cache_utente()
                     st.success(f"Veicolo {targa_new} inserito con successo!")
                     st.rerun()
 
@@ -500,7 +587,7 @@ else:
             if nuovi_km != km_attuali:
                 if st.button("💾 Aggiorna Km"):
                     db.collection("veicoli").document(doc_id_attuale).update({"km_attuali": nuovi_km})
-                    get_veicoli_cache.clear()
+                    svuota_cache_utente()
                     st.success("Km aggiornati!")
                     st.rerun()
 
@@ -531,7 +618,7 @@ else:
                                 "km_ultimo_tagliando": k_new,
                                 "storico_interventi": [],
                             })
-                            get_veicoli_cache.clear()
+                            svuota_cache_utente()
                             st.rerun()
 
             if storico:
@@ -636,7 +723,7 @@ else:
                             "storico_interventi": storico,
                             "km_attuali": max(km_r, km_attuali),
                         })
-                        get_veicoli_cache.clear()
+                        svuota_cache_utente()
                         st.success("Intervento rapido registrato!")
                         st.rerun()
                     else:
@@ -749,7 +836,7 @@ else:
                         for pref in ("dyn_cod_", "dyn_desc_", "dyn_prz_"):
                             st.session_state.pop(f"{pref}{uid}", None)
                     st.session_state.lista_ricambi_tmp = [nuova_riga_ricambio()]
-                    get_veicoli_cache.clear()
+                    svuota_cache_utente()
                     st.success(f"Intervento completo '{categoria_c}' registrato con successo!")
                     st.rerun()
 
@@ -789,7 +876,7 @@ else:
                             "scadenza_bollo": bol_fmt,
                             "scadenza_rca": rca_fmt,
                         })
-                        get_veicoli_cache.clear()
+                        svuota_cache_utente()
                         st.success("Scadenze aggiornate!")
                         st.rerun()
 
@@ -845,7 +932,7 @@ else:
                     if btn_col1.button("🗑️ Elimina Intervento", key=f"btn_del_hist_{idx}"):
                         storico.pop(idx)
                         db.collection("veicoli").document(doc_id_attuale).update({"storico_interventi": storico})
-                        get_veicoli_cache.clear()
+                        svuota_cache_utente()
                         st.success("Intervento eliminato con successo!")
                         st.rerun()
 
@@ -867,6 +954,6 @@ else:
                                 storico[idx]["note"] = mod_note.strip()
 
                                 db.collection("veicoli").document(doc_id_attuale).update({"storico_interventi": storico})
-                                get_veicoli_cache.clear()
+                                svuota_cache_utente()
                                 st.success("Intervento aggiornato!")
                                 st.rerun()
