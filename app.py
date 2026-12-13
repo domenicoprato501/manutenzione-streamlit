@@ -356,6 +356,13 @@ else:
 
         # SELEZIONE: Usiamo solo le targhe valide
         targa_selezionata = st.sidebar.selectbox("🚘 Seleziona Veicolo", targhe_valide)
+
+        # CONTROLLO SICUREZZA: Verifichiamo che il veicolo selezionato sia valido
+        if targa_selezionata not in dati_veicoli:
+            st.error(f"Veicolo'{targa_selezionata}' non valido. Seleziona un altro.")
+            st.stop()
+
+        doc_id_attuale, v = dati_veicoli[targa_selezionata]
         
         # RECUPERO: Ora siamo sicuri che v non sia None
         doc_id_attuale, v = dati_veicoli[targa_selezionata]
