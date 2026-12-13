@@ -151,7 +151,7 @@ def formatta_data_rca(attiva, data_val):
     return data_val.strftime("%d/%m/%Y")
 
 
-def verifica_stato_scadenza(data_str):
+def verifica_stato_scadenza(data_str, mesi_avviso=1):
     if not data_str:
         return "non_impostata", "⚪ Non Impostata"
     try:
@@ -163,11 +163,15 @@ def verifica_stato_scadenza(data_str):
         else:
             return "sconosciuta", f"❓ {data_str}"
 
-        oggi = datetime.now()
-        if anno < oggi.year or (anno == oggi.year and mese < oggi.month):
+        oggi = date.today()
+        diff_mesi = (anno - oggi.year) * 12 + (mese - oggi.month)
+
+        if diff_mesi < 0:
             return "scaduta", f"🚨 SCADUTO ({data_str})"
-        elif anno == oggi.year and mese == oggi.month:
-            return "in_scadenza", f"⚠️ IN SCADENZA ({data_str})"
+        elif diff_mesi == 0:
+            return "in_scadenza", f"⚠️ SCADE QUESTO MESE ({data_str})"
+        elif diff_mesi <= mesi_avviso:
+            return "in_scadenza", f"⚠️ SCADE TRA 1 MESE ({data_str})"
         else:
             return "valida", f"✅ REGOLARE ({data_str})"
     except Exception:
